@@ -170,6 +170,7 @@ def ingest_once():
     now = datetime.utcnow()
     inserted = 0
     updated = 0
+    unchanged = 0
     for snapshot in snapshots:
         feed = db.session.get(Feed, snapshot['feed_id'])
         if not feed:
@@ -192,15 +193,25 @@ def ingest_once():
                 f"{record['title']}|{record['summary']}".encode('utf-8', 'ignore')
             ).hexdigest()
             if existing:
-                existing.title = record['title']
-                existing.author = record['author']
-                existing.summary = record['summary']
-                existing.image_url = existing.image_url or record['image_url']
-                existing.published_at = record['published_at']
-                existing.guid = record['guid']
-                existing.content_hash = digest
-                existing.search_document = f"{record['title']} {record['summary']}"
-                existing.feed_id = feed.id
+                values = {
+                    'title': record['title'],
+                    'author': record['author'],
+                    'summary': record['summary'],
+                    'image_url': existing.image_url or record['image_url'],
+                    'published_at': record['published_at'],
+                    'guid': record['guid'],
+                    'content_hash': digest,
+                    'search_document': f"{record['title']} {record['summary']}",
+                    'feed_id': feed.id,
+                }
+                # Feeds list the same items every hour. Postgres writes a new
+                # row version for any UPDATE, even a fetched_at-only one, so an
+                # unchanged article is left alone to avoid bloat and cache churn.
+                if all(getattr(existing, key) == value for key, value in values.items()):
+                    unchanged += 1
+                    continue
+                for key, value in values.items():
+                    setattr(existing, key, value)
                 existing.fetched_at = now
                 updated += 1
             else:
@@ -231,10 +242,10 @@ def ingest_once():
     pruned = prune_old_articles(retention_days) if retention_days else None
     logging.info('Ingestion timings in seconds feeds=%.2f images=%.2f writes=%.2f clustering=%.2f pruning=%.2f',
                  fetch_seconds, image_seconds, write_seconds, cluster_seconds, monotonic() - prune_started)
-    logging.info('Ingestion complete: %d inserted, %d updated, %d recent clusters, pruned %s',
-                 inserted, updated, clustered, pruned)
-    return {'feeds': len(feeds), 'inserted': inserted, 'updated': updated, 'clusters': clustered,
-            'pruned': pruned}
+    logging.info('Ingestion complete: %d inserted, %d updated, %d unchanged, %d recent clusters, pruned %s',
+                 inserted, updated, unchanged, clustered, pruned)
+    return {'feeds': len(feeds), 'inserted': inserted, 'updated': updated, 'unchanged': unchanged,
+            'clusters': clustered, 'pruned': pruned}
 
 
 def article_retention_days():
