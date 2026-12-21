@@ -712,12 +712,25 @@ class TestDurableReader:
             assert result['pruned'] is None
             assert Article.query.filter_by(canonical_url='https://worker.example/story').count() == 1
 
+            first_fetched_at = Article.query.filter_by(
+                canonical_url='https://worker.example/story').one().fetched_at
+
             story['image_url'] = ''
             articles.append({**story, 'canonical_url': 'https://worker.example/new', 'guid': 'worker-2'})
-            ingest_once()
+            result = ingest_once()
             assert requested_images == ['https://worker.example/new']
             persisted = Article.query.filter_by(canonical_url='https://worker.example/story').one()
             assert persisted.image_url == 'https://worker.example/image.jpg'
+            # Re-listing an unchanged item leaves its row untouched.
+            assert result['unchanged'] >= 1
+            assert persisted.fetched_at == first_fetched_at
+
+            story['summary'] = 'A durable article, revised'
+            result = ingest_once()
+            persisted = Article.query.filter_by(canonical_url='https://worker.example/story').one()
+            assert result['updated'] >= 1
+            assert persisted.summary == 'A durable article, revised'
+            assert persisted.fetched_at > first_fetched_at
 
     def test_article_retention_is_disabled_unless_configured(self, monkeypatch):
         from ingestion import article_retention_days
